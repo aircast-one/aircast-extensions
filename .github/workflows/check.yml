@@ -1,0 +1,36 @@
+name: Check
+
+on:
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  entries:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      ids: ${{ steps.changed.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo apt-get install -y -q apt-utils
+      - run: python3 -m unittest -v
+      - id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ids=$(python3 store.py check "$BASE")
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+
+  extensions:
+    needs: entries
+    if: needs.entries.outputs.ids != '[]'
+    uses: ./.github/workflows/build.yml
+    with:
+      ids: ${{ needs.entries.outputs.ids }}

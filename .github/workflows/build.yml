@@ -1,0 +1,85 @@
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      ids:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.id }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        id: ${{ fromJSON(inputs.ids) }}
+    env:
+      ID: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run the author's build.sh
+        run: |
+          entry() { jq -er ".$1" "$GITHUB_WORKSPACE/extensions/$ID.json"; }
+          repository=$(entry repository) commit=$(entry commit) version=$(entry version)
+          git init -q "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          git fetch -q --depth 1 "$repository" "$commit"
+          git checkout -q FETCH_HEAD
+          ./build.sh "$version"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: built-${{ matrix.id }}
+          path: ${{ runner.temp }}/source/dist/*.deb
+          if-no-files-found: error
+
+  pack:
+    name: Pack ${{ matrix.id }}
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        id: ${{ fromJSON(inputs.ids) }}
+    env:
+      ID: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: built-${{ matrix.id }}
+          path: built
+      - run: python3 store.py pack "$ID" built packed > report.md && cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packed-${{ matrix.id }}
+          path: packed/*.deb
+          if-no-files-found: error
+
+  try:
+    name: Install ${{ matrix.id }}
+    needs: pack
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        id: ${{ fromJSON(inputs.ids) }}
+    env:
+      ID: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: packed-${{ matrix.id }}
+          path: packed
+      - run: sudo ./try.sh "$ID" packed/*.deb
