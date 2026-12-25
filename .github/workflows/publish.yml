@@ -1,0 +1,82 @@
+name: Publish
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+
+env:
+  STORE_URL: https://aircast-one.github.io/aircast-extensions
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      ids: ${{ steps.keep.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: keep
+        run: |
+          ids=$(python3 store.py keep "$STORE_URL" site)
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kept
+          path: site
+          if-no-files-found: ignore
+
+  extensions:
+    needs: plan
+    if: needs.plan.outputs.ids != '[]'
+    uses: ./.github/workflows/build.yml
+    with:
+      ids: ${{ needs.plan.outputs.ids }}
+
+  publish:
+    needs: [plan, extensions]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.extensions.result) }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kept
+          path: site
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packed-*
+          path: site/pool
+          merge-multiple: true
+      - name: Sign the list
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          printf '%s' "$SIGNING_KEY" | gpg --batch --import
+          sudo apt-get install -y -q apt-utils
+          python3 store.py index site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
